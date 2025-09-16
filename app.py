@@ -1,70 +1,72 @@
+import os
+import torch
+from v1.MasterModel import MasterModel
+from v1.MasterTokenizer import MasterTokenizer
 import gradio as gr
-from huggingface_hub import InferenceClient
 
+model, tokenizer, model_status = None, None, "Not Loaded"
 
-def respond(
-    message,
-    history: list[dict[str, str]],
-    system_message,
-    max_tokens,
-    temperature,
-    top_p,
-    hf_token: gr.OAuthToken,
-):
-    """
-    For more information on `huggingface_hub` Inference API support, please check the docs: https://huggingface.co/docs/huggingface_hub/v0.22.2/en/guides/inference
-    """
-    client = InferenceClient(token=hf_token.token, model="openai/gpt-oss-20b")
+def load_model(custom_model_path):
+    try:
+        tokenizer = MasterTokenizer("v1/tokenizer.json")
+        print(f"Tokenizer Loaded Successfully, vocab size: {len(tokenizer.vocab)}")
+        context_length = 32
+        vocab_size = len(tokenizer.vocab)
+        embedding_dim = 4
+        num_heads = 2
+        num_layers = 3
+        model = MasterModel(
+            vocab_size=vocab_size, embedding_dim=embedding_dim, num_heads=num_heads, num_layers=num_layers, 
+            context_length=context_length, device="cpu") 
+        print("Model Loaded Successfully")
 
-    messages = [{"role": "system", "content": system_message}]
+        if custom_model_path and os.path.exists(custom_model_path):
+            model.load_state_dict(torch.load(custom_model_path, map_location=torch.device('cpu')))
+        else:
+            model.load_state_dict(torch.load("v1/master_model.pt", map_location=torch.device('cpu')))
+              
+        model.eval()
+        return model, tokenizer, "Model Loaded Successfully"
+    except Exception as e:
+        print(f"Failed to Load Model: {str(e)}")
+        return None, None, "Model Loading Failed"
 
-    messages.extend(history)
+try:
+    model, tokenizer, model_status = load_model("v1/master_model_v3.pth")
+except Exception as e:
+    print(e)
+    print("Model Loading Failed")
+    model, tokenizer, model_status = None, None, "Model Loading Failed"
 
-    messages.append({"role": "user", "content": message})
+print(f"Model Status: {model_status}")
 
-    response = ""
+if model is not None:
+    print("Model Loaded Successfully")
 
-    for message in client.chat_completion(
-        messages,
-        max_tokens=max_tokens,
-        stream=True,
-        temperature=temperature,
-        top_p=top_p,
-    ):
-        choices = message.choices
-        token = ""
-        if len(choices) and choices[0].delta.content:
-            token = choices[0].delta.content
+with gr.Blocks(title="Master Model Chat") as demo:
+    gr.Markdown("# Master Model Chat")
+    gr.Markdown("Chat with a custom transformer language model built from scratch.")
 
-        response += token
-        yield response
+    # Simple chat interface
+    with gr.Row():
+        chatbot = gr.Chatbot(height=400, min_width=600, elem_id="chatbot")
+        msg = gr.Textbox(label="Message", placeholder="Enter your message here...", lines=3, elem_id="msg")
+        
+        with gr.Row():
+            submit = gr.Button("Send", variant="primary")
+            clear = gr.Button("Clear")  
 
-
-"""
-For information on how to customize the ChatInterface, peruse the gradio docs: https://www.gradio.app/docs/chatinterface
-"""
-chatbot = gr.ChatInterface(
-    respond,
-    type="messages",
-    additional_inputs=[
-        gr.Textbox(value="You are a friendly Chatbot.", label="System message"),
-        gr.Slider(minimum=1, maximum=2048, value=512, step=1, label="Max new tokens"),
-        gr.Slider(minimum=0.1, maximum=4.0, value=0.7, step=0.1, label="Temperature"),
-        gr.Slider(
-            minimum=0.1,
-            maximum=1.0,
-            value=0.95,
-            step=0.05,
-            label="Top-p (nucleus sampling)",
-        ),
-    ],
-)
-
-with gr.Blocks() as demo:
-    with gr.Sidebar():
-        gr.LoginButton()
-    chatbot.render()
-
+        max_new_tokens = gr.Slider(1, 30, value=20, step=1, label="Max New Tokens", 
+                                   elem_id="slider", info="Maximum number of tokens to generate.")
+        
+        gr.Markdown("## Load Custom Model")        
+        with gr.Row():
+            custom_model_path = gr.Textbox(
+                placeholder="Enter the url to your custom model....",
+                label="Custom Model Path"
+            )
+            
+            load_button = gr.Button("Load Model", variant="primary")
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.launch(debug=True, share=True)
