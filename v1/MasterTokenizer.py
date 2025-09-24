@@ -46,5 +46,7 @@ class MasterTokenizer:
   def decode(self, ids):
     text = ""
     for id in ids:
+      if isinstance(id, torch.Tensor):
+        id = id.item()
       text += self.reverse_vocab[id]
     return text

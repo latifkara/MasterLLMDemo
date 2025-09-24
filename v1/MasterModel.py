@@ -4,15 +4,15 @@ from v1.MasterDecoderBlock import MasterDecoderBlock
 
 def get_rotary_position_encoding(input: torch.tensor, base=10000, device="cuda"):
     # Input'u da doğru device'a al
-    input = input.to(device)
+    # input = input.to(device)
 
     context_length, embedding_dim = input.shape
     half_dimension = embedding_dim // 2
 
-    freq_indices = torch.arange(0, half_dimension, device=device, dtype=torch.float32)
+    freq_indices = torch.arange(0, half_dimension, dtype=torch.float32)
     freq = 1.0 / (base ** (freq_indices / half_dimension))
 
-    position_indices = torch.arange(0, context_length, device=device, dtype=torch.float32).unsqueeze(1)
+    position_indices = torch.arange(0, context_length, dtype=torch.float32).unsqueeze(1)
 
     angles = position_indices * freq
 
