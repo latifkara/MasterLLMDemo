@@ -7,29 +7,34 @@ import gradio as gr
 model, tokenizer, model_status = None, None, "Not Loaded"
 
 
+DEFAULT_MODEL = "v1/master_model_trained.pth"
+FALLBACK_MODEL = "v1/master_model.pt"
+# Config used by the older checkpoints, which store only the weights.
+LEGACY_CONFIG = dict(embedding_dim=4, num_heads=2, num_layers=3, context_length=32)
+
+
 def load_model(custom_model_path):
     try:
         tokenizer = MasterTokenizer("v1/tokenizer.json")
         print(
             f"Tokenizer Loaded Successfully, vocab size: {len(tokenizer.vocab)}")
-        context_length = 32
-        vocab_size = len(tokenizer.vocab)
-        embedding_dim = 4
-        num_heads = 2
-        num_layers = 3
-        model = MasterModel(
-            vocab_size=vocab_size, embedding_dim=embedding_dim, num_heads=num_heads, num_layers=num_layers,
-            context_length=context_length, device="cpu")
-        print("Model Loaded Successfully")
 
-        if custom_model_path and os.path.exists(custom_model_path):
-            model.load_state_dict(torch.load(
-                custom_model_path, map_location=torch.device('cpu')))
+        path = custom_model_path if custom_model_path and os.path.exists(
+            custom_model_path) else FALLBACK_MODEL
+        checkpoint = torch.load(path, map_location=torch.device('cpu'))
+
+        # New checkpoints (train.py) carry their config; old ones are a bare state_dict.
+        if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+            config = checkpoint["config"]
+            state_dict = checkpoint["state_dict"]
         else:
-            model.load_state_dict(torch.load(
-                "v1/master_model.pt", map_location=torch.device('cpu')))
+            config = dict(LEGACY_CONFIG, vocab_size=len(tokenizer.vocab))
+            state_dict = checkpoint
 
+        model = MasterModel(**config, device="cpu")
+        model.load_state_dict(state_dict)
         model.eval()
+        print(f"Model Loaded Successfully from {path}")
         return model, tokenizer, "Model Loaded Successfully"
     except Exception as e:
         print(f"Failed to Load Model: {str(e)}")
@@ -37,7 +42,7 @@ def load_model(custom_model_path):
 
 
 try:
-    model, tokenizer, model_status = load_model("v1/master_model_v3.pth")
+    model, tokenizer, model_status = load_model(DEFAULT_MODEL)
 except Exception as e:
     print(e)
     print("Model Loading Failed")
@@ -51,11 +56,12 @@ if model is not None:
 
 def chat_with_model(message, chat_history, max_new_tokens, device="cpu"):
     if model is None or tokenizer is None:
+        chat_history.append({"role": "user", "content": message})
         chat_history.append(
-            ("Model not loaded. Please load a model first.", ""))
+            {"role": "assistant", "content": "Model not loaded. Please load a model first."})
         return chat_history
 
-    input_ids = tokenizer.encode(message)
+    input_ids = tokenizer.encode(message.lower())
     if len(input_ids) > 25:
         input_ids = input_ids[-25:]  # Truncate to last 25 tokens
 
@@ -72,7 +78,8 @@ def chat_with_model(message, chat_history, max_new_tokens, device="cpu"):
     if len(response) <= 0:
         response = "I am not sure how to respond to that."
 
-    chat_history.append((message, response))
+    chat_history.append({"role": "user", "content": message})
+    chat_history.append({"role": "assistant", "content": response})
     return chat_history
 
 def load_model_from_url(url):
@@ -118,6 +125,7 @@ with gr.Blocks(title="Master Model Chat") as demo:
             height=400,
             min_width=1000,
             elem_id="chatbot",
+            type="messages",
         )
         with gr.Column(scale=1):
             msg = gr.Textbox(
@@ -146,7 +154,6 @@ with gr.Blocks(title="Master Model Chat") as demo:
                     file_types=[".pth", ".pt", ".bin"],
                     scale=4
                 )
-
                 load_file_button = gr.Button("Load Model", variant="primary")
 
             status = gr.Textbox(
@@ -156,27 +163,28 @@ with gr.Blocks(title="Master Model Chat") as demo:
             )
 
             def send_message(message, chat_history, max_new_tokens):
+                chat_history = chat_history or []
                 if not message.strip():
-                    return chat_history
+                    return chat_history, ""
 
-                return chat_with_model(message, chat_history, max_new_tokens)
+                return chat_with_model(message, chat_history, int(max_new_tokens)), ""
 
             
             submit.click(
                 send_message,
                 inputs=[msg, chatbot,
                         max_new_tokens],
-                outputs=chatbot
+                outputs=[chatbot, msg]
             )
             
             msg.submit(
                 send_message,
                 inputs=[msg, chatbot,
                         max_new_tokens],
-                outputs=chatbot,
+                outputs=[chatbot, msg],
             )
             
-            clear.click(lambda: None, None, chatbot, status)
+            clear.click(lambda: [], None, chatbot)
             
             load_url_button.click(
                 fn=lambda url: load_model_from_url(url),

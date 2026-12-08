@@ -10,7 +10,7 @@ class TextDataset(Dataset):
     self.targets = []
     for i in range(0, len(token_ids) - context_length, stride):
       input_chunk = token_ids[i:i+context_length]
-      target_chunk = token_ids[i+1: i+context_length]
+      target_chunk = token_ids[i+1: i+context_length+1]
 
       input_chunk = input_chunk[:context_length]
       target_chunk = target_chunk[:context_length]
