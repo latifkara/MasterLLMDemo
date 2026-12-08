@@ -1,48 +1,62 @@
+import importlib
 import os
 import torch
-from v1.MasterModel import MasterModel
-from v1.MasterTokenizer import MasterTokenizer
 import gradio as gr
 
-model, tokenizer, model_status = None, None, "Not Loaded"
-
-
-DEFAULT_MODEL = "v1/master_model_trained.pth"
-FALLBACK_MODEL = "v1/master_model.pt"
+VERSIONS = ["v1", "v2"]
+DEFAULT_VERSION = "v1"
 # Config used by the older checkpoints, which store only the weights.
 LEGACY_CONFIG = dict(embedding_dim=4, num_heads=2, num_layers=3, context_length=32)
 
+model, tokenizer, model_status = None, None, "Not Loaded"
+current_version = DEFAULT_VERSION
 
-def load_model(custom_model_path):
+
+def trained_model_path(version):
+    return f"{version}/master_model_trained.pth"
+
+
+def load_model(custom_model_path, version=DEFAULT_VERSION):
+    """Build the model from v1/ or v2/ code and load a checkpoint into it.
+
+    Checkpoints written by train.py record their version and config; older
+    checkpoints are a bare state_dict and use `version` + LEGACY_CONFIG.
+    Returns (model, tokenizer, status, version).
+    """
     try:
-        tokenizer = MasterTokenizer("v1/tokenizer.json")
-        print(
-            f"Tokenizer Loaded Successfully, vocab size: {len(tokenizer.vocab)}")
-
         path = custom_model_path if custom_model_path and os.path.exists(
-            custom_model_path) else FALLBACK_MODEL
+            custom_model_path) else "v1/master_model.pt"
         checkpoint = torch.load(path, map_location=torch.device('cpu'))
 
-        # New checkpoints (train.py) carry their config; old ones are a bare state_dict.
         if isinstance(checkpoint, dict) and "state_dict" in checkpoint:
+            version = checkpoint.get("version", version)
             config = checkpoint["config"]
             state_dict = checkpoint["state_dict"]
         else:
+            config, state_dict = None, checkpoint
+
+        MasterModel = importlib.import_module(f"{version}.MasterModel").MasterModel
+        MasterTokenizer = importlib.import_module(f"{version}.MasterTokenizer").MasterTokenizer
+
+        tokenizer = MasterTokenizer(f"{version}/tokenizer.json")
+        print(
+            f"Tokenizer Loaded Successfully, vocab size: {len(tokenizer.vocab)}")
+        if config is None:
             config = dict(LEGACY_CONFIG, vocab_size=len(tokenizer.vocab))
-            state_dict = checkpoint
 
         model = MasterModel(**config, device="cpu")
         model.load_state_dict(state_dict)
         model.eval()
-        print(f"Model Loaded Successfully from {path}")
-        return model, tokenizer, "Model Loaded Successfully"
+        print(f"Model Loaded Successfully from {path} ({version})")
+        return model, tokenizer, f"Model Loaded Successfully ({version})", version
     except Exception as e:
         print(f"Failed to Load Model: {str(e)}")
-        return None, None, "Model Loading Failed"
+        return None, None, "Model Loading Failed", version
 
 
 try:
-    model, tokenizer, model_status = load_model(DEFAULT_MODEL)
+    model, tokenizer, model_status, current_version = load_model(
+        trained_model_path(DEFAULT_VERSION), DEFAULT_VERSION)
 except Exception as e:
     print(e)
     print("Model Loading Failed")
@@ -82,8 +96,15 @@ def chat_with_model(message, chat_history, max_new_tokens, device="cpu"):
     chat_history.append({"role": "assistant", "content": response})
     return chat_history
 
-def load_model_from_url(url):
-    global model, tokenizer, model_status
+def load_version(version):
+    global model, tokenizer, model_status, current_version
+    model, tokenizer, model_status, current_version = load_model(
+        trained_model_path(version), version)
+    return model_status
+
+
+def load_model_from_url(url, version):
+    global model, tokenizer, model_status, current_version
     try:
         import requests
         headers = {
@@ -97,19 +118,21 @@ def load_model_from_url(url):
         with open(temp_file, "wb") as f:
             f.write(response.content)
             
-        model, tokenizer, model_status = load_model(temp_file)
+        model, tokenizer, model_status, current_version = load_model(temp_file, version)
         os.remove(temp_file)
         return model_status + " from URL."
     except Exception as e:
         return f"Failed to load model from URL: {str(e)}"
 
-def load_model_from_file(file):
-    global model, tokenizer, model_status
+def load_model_from_file(file, version):
+    global model, tokenizer, model_status, current_version
     try:
         if file is None:
             return "No file selected."
-        
-        model, tokenizer, model_status = load_model(file.name)
+
+        # Gradio 5 passes a file path string; older versions passed a tempfile object.
+        path = file if isinstance(file, str) else file.name
+        model, tokenizer, model_status, current_version = load_model(path, version)
         return model_status + " from file."
     except Exception as e:
         return f"Failed to load model from file: {str(e)}"
@@ -137,6 +160,10 @@ with gr.Blocks(title="Master Model Chat") as demo:
 
             max_new_tokens = gr.Slider(1, 30, value=20, step=1, label="Max New Tokens",
                                     elem_id="slider", info="Maximum number of tokens to generate.")
+
+            version_select = gr.Radio(
+                VERSIONS, value=DEFAULT_VERSION, label="Model Version",
+                info="Loads the trained model of the selected version.")
 
             gr.Markdown("## Load Custom Model")
             with gr.Row():
@@ -186,15 +213,21 @@ with gr.Blocks(title="Master Model Chat") as demo:
             
             clear.click(lambda: [], None, chatbot)
             
+            version_select.change(
+                load_version,
+                inputs=version_select,
+                outputs=[status]
+            )
+
             load_url_button.click(
-                fn=lambda url: load_model_from_url(url),
-                inputs=custom_model_path,
+                load_model_from_url,
+                inputs=[custom_model_path, version_select],
                 outputs=[status]
             )
         
             load_file_button.click(
                 load_model_from_file,
-                inputs=model_file,
+                inputs=[model_file, version_select],
                 outputs=[status] 
             )
             

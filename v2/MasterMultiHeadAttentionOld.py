@@ -1,5 +1,5 @@
 from torch import nn
-from v1.CausalSelfAttention import CausalSelfAttention
+from v2.CausalSelfAttention import CausalSelfAttention
 import torch
 
 class MasterMultiHeadAttentionOld(nn.Module):

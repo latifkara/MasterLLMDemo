@@ -67,22 +67,25 @@ Model soru-cevap için değil, **cümle tamamlamak** için eğitildi ve yalnızc
 Son örnekteki hata modelin küçüklüğünden kaynaklanır. Sözlükte olmayan kelimeler (Türkçe kelimeler, "hello" vb.) `<unk>` token'ına dönüşür ve cevap anlamsızlaşır.
 
 Arayüzden ayrıca:
+- **Model Version** ile `v1` ve `v2` modelleri arasında geçiş yapabilir,
 - **Max New Tokens** ile üretilecek en fazla token sayısını ayarlayabilir (model `.` üretince durur),
 - **Load Custom Model** bölümünden URL veya dosya ile başka bir checkpoint yükleyebilirsiniz.
 
 ## Modeli eğitmek
 
 ```bash
-python train.py
+python train.py                 # v1 modelini eğitir
+python train.py --version v2    # v2 modelini eğitir
 ```
 
 Varsayılan ayarlarla model ~38 bin parametredir ve **CPU'da yaklaşık 8 dakikada** eğitilir (200 epoch, loss ≈ 2.26 → 0.10). Bu boyutta GPU gerekmez. GPU varsa betik onu otomatik kullanır, yani Google Colab'da da değişiklik yapmadan çalışır.
 
 | Parametre | Varsayılan | Açıklama |
 |---|---|---|
+| `--version` | `v1` | Hangi model kodunun (`v1/` veya `v2/`) eğitileceği |
 | `--data` | `data/text.txt` | Eğitim metni |
-| `--tokenizer` | `v1/tokenizer.json` | Sözlük dosyası |
-| `--out` | `v1/master_model_trained.pth` | Kaydedilecek checkpoint |
+| `--tokenizer` | `<version>/tokenizer.json` | Sözlük dosyası |
+| `--out` | `<version>/master_model_trained.pth` | Kaydedilecek checkpoint |
 | `--epochs` | `200` | Epoch sayısı |
 | `--lr` | `3e-3` | Öğrenme oranı (AdamW + cosine schedule) |
 | `--context-length` | `32` | Bağlam penceresi (token) |
@@ -94,7 +97,7 @@ Varsayılan ayarlarla model ~38 bin parametredir ve **CPU'da yaklaşık 8 dakika
 
 Örnek: `python train.py --epochs 300 --embedding-dim 64`
 
-**Kendi verinizle eğitmek için** `data/text.txt` dosyasını değiştirin. Tokenizer sabit bir sözlük kullandığı için metindeki kelimeler `v1/tokenizer.json` içinde yoksa `<unk>` olur. Betik başlangıçta kaç bilinmeyen token olduğunu yazdırır. Yeni kelimeler eklerseniz sözlüğü de genişletin (`<pad>` id'si `v1/TextDataset.py` içinde `63` olarak sabittir).
+**Kendi verinizle eğitmek için** `data/text.txt` dosyasını değiştirin. Tokenizer sabit bir sözlük kullandığı için metindeki kelimeler `<version>/tokenizer.json` içinde yoksa `<unk>` olur. Betik başlangıçta kaç bilinmeyen token olduğunu yazdırır. Yeni kelimeler eklerseniz sözlüğü de genişletin (`<pad>` id'si `TextDataset.py` içinde `63` olarak sabittir).
 
 ## Mimari
 
@@ -135,7 +138,7 @@ MasterLLMDemo/
 ├── requirements.txt
 ├── data/
 │   └── text.txt        # Eğitim metni (Avrupa başkentleri)
-├── v1/                 # Uygulamanın kullandığı model kodu
+├── v1/                 # Model kodunun ilk sürümü (varsayılan)
 │   ├── MasterModel.py
 │   ├── MasterDecoderBlock.py
 │   ├── MasterMultiHeadAttentionOld.py
@@ -148,24 +151,28 @@ MasterLLMDemo/
 │   ├── tokenizer.json            # 64 token'lık sözlük
 │   ├── master_model_trained.pth  # train.py ile eğitilen model (varsayılan)
 │   └── master_model*.pt[h]       # Eski deneme checkpoint'leri
-└── v2/                 # Bir sonraki sürüm için çalışma kopyası (geliştirme aşamasında)
+└── v2/                 # Bağımsız ikinci sürüm (aynı dosya yapısı)
+    ├── ...                       # v1 ile aynı modüller, yalnızca v2'den import eder
+    ├── tokenizer.json
+    └── master_model_trained.pth  # train.py --version v2 ile eğitilen model
 ```
 
-`v2/` şu anda `v1/`'in bir kopyasıdır ve modüllerini hâlâ `v1`'den içe aktarır. Uygulama ve eğitim betiği yalnızca `v1/`'i kullanır.
+`v2/` kendi başına çalışan bir kopyadır: modüllerini yalnızca `v2`'den içe aktarır ve kendi eğitilmiş modeline sahiptir. Şu an kodu `v1` ile aynıdır; böylece `v1`'i bozmadan yeni denemeler (ör. batch desteği, daha büyük model) `v2` üzerinde yapılabilir ve arayüzden iki sürüm karşılaştırılabilir.
 
 ## Checkpoint formatı
 
-`train.py` modeli ayarlarıyla birlikte kaydeder, böylece uygulama doğru mimariyi kendisi kurar:
+`train.py` modeli sürümü ve ayarlarıyla birlikte kaydeder, böylece uygulama doğru kodu ve mimariyi kendisi seçer:
 
 ```python
 {
+    "version": "v2",
     "config": {"vocab_size": 64, "embedding_dim": 32, "num_heads": 2,
                "num_layers": 3, "context_length": 32},
     "state_dict": {...},
 }
 ```
 
-Yalnızca `state_dict` içeren eski checkpoint'ler (`master_model.pt`, `master_model_v2.pt`, `master_model_v3.pth`) de yüklenebilir; bunlar için `embedding_dim=4, num_heads=2, num_layers=3, context_length=32` varsayılır.
+Yalnızca `state_dict` içeren eski checkpoint'ler (`master_model.pt`, `master_model_v2.pt`, `master_model_v3.pth`) de yüklenebilir; bunlar için arayüzde seçili sürüm ve `embedding_dim=4, num_heads=2, num_layers=3, context_length=32` varsayılır.
 
 ## Bilinen sınırlamalar
 
@@ -175,4 +182,4 @@ Yalnızca `state_dict` içeren eski checkpoint'ler (`master_model.pt`, `master_m
 - **Greedy decoding:** Her adımda en olası token seçilir; sampling/temperature yoktur.
 - **Bağlam penceresi 32 token:** Daha uzun girdilerin yalnızca son kısmı dikkate alınır.
 
-Bu sınırlamalar bilinçli olarak basit tutulmuş bir öğrenme projesinin parçasıdır ve `v2/` için iyileştirme adaylarıdır.
+Bu sınırlamalar bilinçli olarak basit tutulmuş bir öğrenme projesinin parçasıdır ve `v2/` üzerinde denenebilecek iyileştirme adaylarıdır.

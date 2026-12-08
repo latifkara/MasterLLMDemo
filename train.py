@@ -3,28 +3,40 @@
 Runs on CPU in a few minutes (the model is tiny). Works unchanged on Google
 Colab: it picks CUDA automatically when a GPU is present.
 
-    python train.py                       # defaults
+    python train.py                       # trains v1 (defaults)
+    python train.py --version v2          # trains the v2 model code
     python train.py --epochs 300 --embedding-dim 32
 
 The checkpoint stores both the weights and the model config, so app.py can
 rebuild the right architecture when loading it.
 """
 import argparse
+import importlib
 import random
 
 import torch
 from torch import nn
 
-from v1.MasterModel import MasterModel
-from v1.MasterTokenizer import MasterTokenizer
-from v1.TextDataset import TextDataset, pad_id
+VERSIONS = ("v1", "v2")
+
+
+def load_version(version):
+    """Import MasterModel / MasterTokenizer / TextDataset from v1/ or v2/."""
+    model_mod = importlib.import_module(f"{version}.MasterModel")
+    tok_mod = importlib.import_module(f"{version}.MasterTokenizer")
+    data_mod = importlib.import_module(f"{version}.TextDataset")
+    return model_mod.MasterModel, tok_mod.MasterTokenizer, data_mod.TextDataset, data_mod.pad_id
 
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--version", choices=VERSIONS, default="v1",
+                    help="which model code folder to train")
     ap.add_argument("--data", default="data/text.txt")
-    ap.add_argument("--tokenizer", default="v1/tokenizer.json")
-    ap.add_argument("--out", default="v1/master_model_trained.pth")
+    ap.add_argument("--tokenizer", default=None,
+                    help="default: <version>/tokenizer.json")
+    ap.add_argument("--out", default=None,
+                    help="default: <version>/master_model_trained.pth")
     ap.add_argument("--epochs", type=int, default=200)
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--context-length", type=int, default=32)
@@ -35,6 +47,10 @@ def main():
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+    args.tokenizer = args.tokenizer or f"{args.version}/tokenizer.json"
+    args.out = args.out or f"{args.version}/master_model_trained.pth"
+    MasterModel, MasterTokenizer, TextDataset, pad_id = load_version(args.version)
+    print(f"training {args.version} -> {args.out}")
 
     torch.manual_seed(args.seed)
     random.seed(args.seed)
@@ -86,7 +102,8 @@ def main():
     model.eval()
     model.device = "cpu"
     model.to("cpu")
-    torch.save({"config": config, "state_dict": model.state_dict()}, args.out)
+    torch.save({"version": args.version, "config": config,
+                "state_dict": model.state_dict()}, args.out)
     print(f"saved -> {args.out}")
 
     for prompt in ["the capital of france is", "paris is known for", "rome is in"]:

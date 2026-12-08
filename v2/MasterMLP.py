@@ -1,5 +1,5 @@
 from torch import nn
-from v1.GELU import GELU
+from v2.GELU import GELU
 
 class MasterMLP(nn.Module):
   def __init__(self, embedding_dim, hidden_dim):

@@ -1,7 +1,7 @@
 from torch import nn
-from v1.MasterMultiHeadAttentionOld import MasterMultiHeadAttentionOld
-from v1.MasterLayerNormalization import MasterLayerNormalization
-from v1.MasterMLP import MasterMLP
+from v2.MasterMultiHeadAttentionOld import MasterMultiHeadAttentionOld
+from v2.MasterLayerNormalization import MasterLayerNormalization
+from v2.MasterMLP import MasterMLP
 
 
 class MasterDecoderBlock(nn.Module):

@@ -1,6 +1,6 @@
 import torch
 from torch import nn
-from v1.MasterDecoderBlock import MasterDecoderBlock
+from v2.MasterDecoderBlock import MasterDecoderBlock
 
 def get_rotary_position_encoding(input: torch.tensor, base=10000, device="cuda"):
     # Input'u da doğru device'a al
@@ -9,10 +9,10 @@ def get_rotary_position_encoding(input: torch.tensor, base=10000, device="cuda")
     context_length, embedding_dim = input.shape
     half_dimension = embedding_dim // 2
 
-    freq_indices = torch.arange(0, half_dimension, dtype=torch.float32)
+    freq_indices = torch.arange(0, half_dimension, dtype=torch.float32, device=input.device)
     freq = 1.0 / (base ** (freq_indices / half_dimension))
 
-    position_indices = torch.arange(0, context_length, dtype=torch.float32).unsqueeze(1)
+    position_indices = torch.arange(0, context_length, dtype=torch.float32, device=input.device).unsqueeze(1)
 
     angles = position_indices * freq
 
@@ -36,6 +36,7 @@ class MasterModel(nn.Module):
   def __init__(self, vocab_size, embedding_dim, num_heads, context_length, num_layers, device):
     super().__init__()
     self.device = device
+    self.context_length = context_length
     self.embeddings = torch.nn.Embedding(vocab_size, embedding_dim)
     self.get_pos = get_rotary_position_encoding
     self.layers = nn.Sequential(
@@ -55,17 +56,16 @@ class MasterModel(nn.Module):
     # x = self.softmax(x)
     return x
 
-  def generate(self, x: torch.Tensor, max_new_tokens: int):
-    tokens = x.detach().cpu().numpy().tolist()
+  def generate(self, x: torch.Tensor, max_new_tokens: int, eos_id: int = 59):
+    tokens = x.detach().cpu().tolist()
 
     for _ in range(max_new_tokens):
-      output = self.forward(x)
-      probs = torch.softmax(output[-1], dim=-1)
-      _, max_index = torch.max(probs, dim=-1)
-      tokens.append(max_index)
-      if max_index == 59 or len(tokens) > 32:
+      # model can only attend to the last `context_length` tokens
+      context = torch.tensor(tokens[-self.context_length:], dtype=torch.long)
+      output = self.forward(context)
+      next_id = int(torch.argmax(output[-1], dim=-1).item())
+      tokens.append(next_id)
+      if next_id == eos_id:
         break
-
-      x = torch.tensor(tokens)
 
     return tokens
