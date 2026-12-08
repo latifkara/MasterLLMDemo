@@ -78,7 +78,13 @@ python train.py                 # v1 modelini eğitir
 python train.py --version v2    # v2 modelini eğitir
 ```
 
-Varsayılan ayarlarla model ~38 bin parametredir ve **CPU'da yaklaşık 8 dakikada** eğitilir (200 epoch, loss ≈ 2.26 → 0.10). Bu boyutta GPU gerekmez. GPU varsa betik onu otomatik kullanır, yani Google Colab'da da değişiklik yapmadan çalışır.
+Varsayılan ayarlarla model ~38 bin parametredir ve 200 epoch'ta loss ≈ 0.10'a iner. Bu boyutta GPU gerekmez:
+
+| Sürüm | Eğitim şekli | CPU'da süre |
+|---|---|---|
+| v1 | Pencereler tek tek (109 adım/epoch) | ~8 dakika |
+| v2 | Mini-batch, 16'lık (7 adım/epoch) | ~1 dakika |
+ GPU varsa betik onu otomatik kullanır, yani Google Colab'da da değişiklik yapmadan çalışır.
 
 | Parametre | Varsayılan | Açıklama |
 |---|---|---|
@@ -93,9 +99,10 @@ Varsayılan ayarlarla model ~38 bin parametredir ve **CPU'da yaklaşık 8 dakika
 | `--embedding-dim` | `32` | Gömme boyutu |
 | `--num-heads` | `2` | Attention başlığı sayısı |
 | `--num-layers` | `3` | Decoder blok sayısı |
+| `--batch-size` | `16` | Mini-batch boyutu (yalnızca v2) |
 | `--device` | `cuda` varsa `cuda`, yoksa `cpu` | Eğitim cihazı |
 
-Örnek: `python train.py --epochs 300 --embedding-dim 64`
+Örnek: `python train.py --version v2 --batch-size 32 --embedding-dim 64`
 
 **Kendi verinizle eğitmek için** `data/text.txt` dosyasını değiştirin. Tokenizer sabit bir sözlük kullandığı için metindeki kelimeler `<version>/tokenizer.json` içinde yoksa `<unk>` olur. Betik başlangıçta kaç bilinmeyen token olduğunu yazdırır. Yeni kelimeler eklerseniz sözlüğü de genişletin (`<pad>` id'si `TextDataset.py` içinde `63` olarak sabittir).
 
@@ -129,6 +136,41 @@ metin ──► MasterTokenizer ──► token id'leri
 | MLP | `MasterMLP.py`, `GELU.py` | Kapılı (gated) yapı; GELU'nun tanh yaklaşımı elle yazıldı. |
 | Veri seti | `TextDataset.py` | Token dizisini kayan pencerelere böler; hedef, girdinin bir token kaydırılmış hâlidir. |
 
+Şema v1'in akışını gösterir. v2'deki farklar bir sonraki bölümde.
+
+## v1 ve v2 farkları
+
+| | v1 | v2 |
+|---|---|---|
+| Girdi şekli | Yalnızca `(T,)` → `(T, vocab)` | `(T,)` **veya batch** `(B, T)` → `(B, T, vocab)` |
+| Attention | `q @ k.T`, başlıklar `dim=1` ile birleşir (yalnızca 2B) | `q @ k.transpose(-2, -1)`, başlıklar `dim=-1` ile birleşir |
+| RoPE | `input.shape` = `(T, D)` varsayar | Son iki boyutu kullanır, batch boyutu üzerinden yayılır |
+| Decoder bloğu | Residual yolu normalize edilir, `norm_1`/`norm_2` iki alt katmanda tekrar kullanılır | **Pre-norm** (GPT-2/LLaMA gibi): `x = x + attn(norm_1(x))`, `x = x + mlp(norm_2(x))` |
+| Dropout | Attention'da 0.5 | Attention ve residual'da 0.1 |
+| Çıkış | `lm_head` | `final_norm` + `lm_head` |
+| Eğitim | Pencereler tek tek | `DataLoader` ile mini-batch |
+| Üretim | `generate` (tek cümle) | `generate` + **`generate_batch`** (birden çok cümle aynı anda) |
+
+`generate_batch` cümleleri sağdan doldurur ve her cümlenin sonraki token'ını kendi son gerçek pozisyonundan okur. Causal maske gerçek token'ların sağdaki dolguyu görmesini engellediği için sonuç, her cümleye ayrı ayrı `generate` çağırmakla birebir aynıdır:
+
+```python
+from v2.MasterModel import MasterModel
+from v2.MasterTokenizer import MasterTokenizer
+import torch
+
+ckpt = torch.load("v2/master_model_trained.pth")
+model = MasterModel(**ckpt["config"], device="cpu")
+model.load_state_dict(ckpt["state_dict"]); model.eval()
+tok = MasterTokenizer("v2/tokenizer.json")
+
+prompts = ["the capital of france is", "paris is known for", "the capital of spain is"]
+for ids in model.generate_batch([tok.encode(p) for p in prompts], max_new_tokens=20):
+    print(tok.decode(ids))
+# the capital of france is paris.
+# paris is known for art and fashion.
+# the capital of spain is madrid.
+```
+
 ## Proje yapısı
 
 ```
@@ -151,13 +193,13 @@ MasterLLMDemo/
 │   ├── tokenizer.json            # 64 token'lık sözlük
 │   ├── master_model_trained.pth  # train.py ile eğitilen model (varsayılan)
 │   └── master_model*.pt[h]       # Eski deneme checkpoint'leri
-└── v2/                 # Bağımsız ikinci sürüm (aynı dosya yapısı)
-    ├── ...                       # v1 ile aynı modüller, yalnızca v2'den import eder
+└── v2/                 # Batch destekli, pre-norm ikinci sürüm (aynı dosya adları)
+    ├── ...                       # yalnızca v2'den import eder
     ├── tokenizer.json
     └── master_model_trained.pth  # train.py --version v2 ile eğitilen model
 ```
 
-`v2/` kendi başına çalışan bir kopyadır: modüllerini yalnızca `v2`'den içe aktarır ve kendi eğitilmiş modeline sahiptir. Şu an kodu `v1` ile aynıdır; böylece `v1`'i bozmadan yeni denemeler (ör. batch desteği, daha büyük model) `v2` üzerinde yapılabilir ve arayüzden iki sürüm karşılaştırılabilir.
+`v1/` kursun orijinal kodunu (hata düzeltmeleriyle) korur; `v2/` onun batch destekli ve modern decoder bloklu hâlidir. İkisi de arayüzden seçilip karşılaştırılabilir.
 
 ## Checkpoint formatı
 
@@ -172,14 +214,14 @@ MasterLLMDemo/
 }
 ```
 
-Yalnızca `state_dict` içeren eski checkpoint'ler (`master_model.pt`, `master_model_v2.pt`, `master_model_v3.pth`) de yüklenebilir; bunlar için arayüzde seçili sürüm ve `embedding_dim=4, num_heads=2, num_layers=3, context_length=32` varsayılır.
+Yalnızca `state_dict` içeren eski checkpoint'ler (`master_model.pt`, `master_model_v2.pt`, `master_model_v3.pth`) de yüklenebilir; bunlar her zaman v1 koduyla ve `embedding_dim=4, num_heads=2, num_layers=3, context_length=32` varsayılır.
 
 ## Bilinen sınırlamalar
 
 - **Çok küçük model ve veri:** ~465 token'lık metinle eğitildi; ezberlediği cümlelerin dışında genelleme yapamaz.
-- **Batch desteği yok:** Attention 2 boyutlu tensörlerle (`q @ k.T`) yazıldığı için model her seferinde tek bir dizi işler; eğitim döngüsü pencereleri tek tek dolaşır.
+- **v1'de batch desteği yok:** v1'in attention'ı 2 boyutlu (`q @ k.T`) olduğu için her seferinde tek dizi işler. Batch için v2'yi kullanın.
 - **Sabit sözlük:** Tokenizer yeni kelime öğrenmez; sözlük dışındaki her şey `<unk>` olur.
 - **Greedy decoding:** Her adımda en olası token seçilir; sampling/temperature yoktur.
 - **Bağlam penceresi 32 token:** Daha uzun girdilerin yalnızca son kısmı dikkate alınır.
 
-Bu sınırlamalar bilinçli olarak basit tutulmuş bir öğrenme projesinin parçasıdır ve `v2/` üzerinde denenebilecek iyileştirme adaylarıdır.
+Bu sınırlamalar bilinçli olarak basit tutulmuş bir öğrenme projesinin parçasıdır ve sonraki sürümlerde denenebilecek iyileştirme adaylarıdır.

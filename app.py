@@ -33,7 +33,8 @@ def load_model(custom_model_path, version=DEFAULT_VERSION):
             config = checkpoint["config"]
             state_dict = checkpoint["state_dict"]
         else:
-            config, state_dict = None, checkpoint
+            # bare state_dicts are the old v1 experiments; v2's layers differ
+            config, state_dict, version = None, checkpoint, "v1"
 
         MasterModel = importlib.import_module(f"{version}.MasterModel").MasterModel
         MasterTokenizer = importlib.import_module(f"{version}.MasterTokenizer").MasterTokenizer

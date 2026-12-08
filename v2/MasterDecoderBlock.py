@@ -5,25 +5,25 @@ from v2.MasterMLP import MasterMLP
 
 
 class MasterDecoderBlock(nn.Module):
-  def __init__(self, embedding_dim, num_heads, context_length):
+  """Pre-norm decoder block (as in GPT-2 / LLaMA).
+
+  v1 normalised the residual itself and reused norm_1/norm_2 for both
+  sub-layers; here each sub-layer has its own norm and the residual path
+  stays untouched:  x = x + attn(norm_1(x));  x = x + mlp(norm_2(x)).
+  """
+
+  def __init__(self, embedding_dim, num_heads, context_length, dropout_rate=0.1):
     super().__init__()
-    self.self_attention = MasterMultiHeadAttentionOld(
-        embedding_dim=embedding_dim, output_dim=embedding_dim, context_length=context_length, num_heads=num_heads, dropout_rate=0.5
-        )
     self.norm_1 = MasterLayerNormalization(embedding_dim=embedding_dim)
-    self.mlp = MasterMLP(embedding_dim=embedding_dim, hidden_dim=embedding_dim)
+    self.self_attention = MasterMultiHeadAttentionOld(
+        embedding_dim=embedding_dim, output_dim=embedding_dim, context_length=context_length,
+        num_heads=num_heads, dropout_rate=dropout_rate
+        )
     self.norm_2 = MasterLayerNormalization(embedding_dim=embedding_dim)
+    self.mlp = MasterMLP(embedding_dim=embedding_dim, hidden_dim=embedding_dim)
+    self.dropout = nn.Dropout(dropout_rate)
 
   def forward(self, x):
-
-    residual = self.norm_1(x)
-    x = self.self_attention(x)
-    x = self.norm_2(x)
-    x = x + residual
-
-    residual = self.norm_1(x)
-    x = self.mlp(x)
-    x = self.norm_2(x)
-    x = x + residual
-
+    x = x + self.dropout(self.self_attention(self.norm_1(x)))
+    x = x + self.dropout(self.mlp(self.norm_2(x)))
     return x
